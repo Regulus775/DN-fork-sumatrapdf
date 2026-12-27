@@ -2,14 +2,17 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
+	"strings"
 )
 
 var (
-	// from ls "c:\Program Files (x86)\Windows Kits\10\bin"
-	// TODO: those get constantly updated, need to scan the dir
-	// and pick the latest
+	// Fallback SDK versions if directory scanning fails
 	sdkVersions = []string{
+		"10.0.26100.0",
 		"10.0.22621.0",
 		"10.0.22000.0",
 		"10.0.20348.0",
@@ -23,11 +26,18 @@ var (
 	msBuildName = `MSBuild\Current\Bin\MSBuild.exe`
 
 	vsBasePaths = []string{
-		// https://github.com/actions/runner-images/blob/main/images/windows/Windows2022-Readme.md
+		// VS 2026 (18)
+		`C:\Program Files\Microsoft Visual Studio\18\Enterprise`,
+		`C:\Program Files\Microsoft Visual Studio\18\Preview`,
+		`C:\Program Files\Microsoft Visual Studio\18\Community`,
+		`C:\Program Files\Microsoft Visual Studio\18\Professional`,
+		`C:\Program Files\Microsoft Visual Studio\18\BuildTools`,
+		// VS 2022
 		`C:\Program Files\Microsoft Visual Studio\2022\Enterprise`,
 		`C:\Program Files\Microsoft Visual Studio\2022\Preview`,
 		`C:\Program Files\Microsoft Visual Studio\2022\Community`,
 		`C:\Program Files\Microsoft Visual Studio\2022\Professional`,
+		`C:\Program Files\Microsoft Visual Studio\2022\BuildTools`,
 	}
 )
 
@@ -42,8 +52,24 @@ func detectPath(paths []string, name string) string {
 }
 
 func detectPathInSDK(name string) string {
+	kitsBinDir := `C:\Program Files (x86)\Windows Kits\10\bin`
+	if entries, err := os.ReadDir(kitsBinDir); err == nil {
+		var versions []string
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), "10.") {
+				versions = append(versions, e.Name())
+			}
+		}
+		sort.Sort(sort.Reverse(sort.StringSlice(versions)))
+		for _, sdkVer := range versions {
+			path := filepath.Join(kitsBinDir, sdkVer, name)
+			if fileExists(path) {
+				return path
+			}
+		}
+	}
 	for _, sdkVer := range sdkVersions {
-		path := filepath.Join(`C:\Program Files (x86)\Windows Kits\10\bin`, sdkVer, name)
+		path := filepath.Join(kitsBinDir, sdkVer, name)
 		if fileExists(path) {
 			return path
 		}
@@ -51,10 +77,37 @@ func detectPathInSDK(name string) string {
 	panic(fmt.Sprintf("Didn't find %s", name))
 }
 
+func detectMsbuildViaVswhere() string {
+	vswhere := `C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe`
+	if !fileExists(vswhere) {
+		return ""
+	}
+	cmd := exec.Command(vswhere, "-latest", "-products", "*", "-requires", "Microsoft.Component.MSBuild", "-find", `MSBuild\**\Bin\MSBuild.exe`)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		p := strings.TrimSpace(line)
+		if p != "" && fileExists(p) {
+			return p
+		}
+	}
+	return ""
+}
+
 var didPrintMsbuildPath bool
 
 func detectMsbuildPathMust() string {
-	path := detectPath(vsBasePaths, msBuildName)
+	path := detectMsbuildViaVswhere()
+	if path == "" {
+		path = detectPath(vsBasePaths, msBuildName)
+	}
+	if path == "" {
+		if p, err := exec.LookPath("msbuild.exe"); err == nil {
+			path = p
+		}
+	}
 	panicIf(path == "", fmt.Sprintf("Didn't find %s", msBuildName))
 	if !didPrintMsbuildPath {
 		logf("msbuild.exe: %s\n", path)
