@@ -7,9 +7,17 @@ on:
   workflow_dispatch:
 jobs:
   build:
-    name: Build
+    name: Build (${{ matrix.arch }}-bit)
     #runs-on: SumatraBuilder
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: "64"
+            cmd: .\doit.bat -build-pre-rel
+          - arch: "32"
+            cmd: .\doit.bat -ci
     steps:
       - name: Check out source code
         uses: actions/checkout@v4
@@ -18,4 +26,14 @@ jobs:
           fetch-depth: 0
 
       - name: Build
-        run: .\doit.bat -ci
+        run: ${{ matrix.cmd }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SumatraPDF-${{ matrix.arch }}bit
+          path: |
+            out/final-prerel/SumatraPDF-prerel-${{ matrix.arch }}.exe
+            out/final-prerel/SumatraPDF-prerel-${{ matrix.arch }}-install.exe
+            out/final-prerel/SumatraPDF-prerel-${{ matrix.arch }}.zip
+          if-no-files-found: error
